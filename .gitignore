@@ -1,0 +1,18 @@
+# Local account configuration, browser Profiles, cookies, and backups.
+data/
+
+# Python artifacts.
+__pycache__/
+*.py[cod]
+*.pyd
+.venv/
+venv/
+
+# PyInstaller output.
+build/
+dist/
+
+# Local tooling.
+.pytest_cache/
+.mypy_cache/
+.coverage
