@@ -41,17 +41,6 @@ DEFAULT_SITES = {
         "url": "https://seller.goofish.com/?site=COMMONPRO&spm=a21107h.42826273.0.0#/im",
         "launch_mode": "native_chrome",
     },
-    "rainyun_reward": {
-        "label": "雨云奖励",
-        "url": "https://app.rainyun.com/account/reward/earn",
-        "launch_mode": "native_chrome",
-    },
-    "codex_usage": {
-        "label": "Codex 用量",
-        "url": "https://chatgpt.com/codex/settings/usage",
-        "launch_mode": "native_chrome",
-        "use_system_profile": False,
-    },
 }
 
 SITES = dict(DEFAULT_SITES)
@@ -309,8 +298,8 @@ class App(ProxyUI):
     def __init__(self, root: ttk.Window):
         self.root = root
         self.root.title(APP_TITLE)
-        self.root.geometry("1380x860")
-        self.root.minsize(1200, 740)
+        self.root.geometry("1240x800")
+        self.root.minsize(1040, 680)
 
         style = ttk.Style()
         style.configure("Treeview", rowheight=34, font=("Microsoft YaHei UI", 10))
@@ -426,41 +415,83 @@ class App(ProxyUI):
         site_id = self.current_site.get()
         site = SITES[site_id]
 
-        top_card = ttk.Labelframe(content, text="当前站点", padding=12)
-        top_card.pack(fill="x", pady=(0, 10))
-        ttk.Label(top_card, text=site["label"], font=("Microsoft YaHei UI", 13, "bold")).pack(side="left")
-        ttk.Label(top_card, text=site["url"], bootstyle="secondary", font=("Consolas", 10)).pack(side="left", padx=(12, 0))
+        heading = ttk.Frame(content)
+        heading.pack(fill="x", pady=(0, 8))
+        ttk.Label(heading, text=site["label"], font=("Microsoft YaHei UI", 15, "bold")).pack(anchor="w")
+        site_url = ttk.Label(heading, text=site["url"], bootstyle="secondary", font=("Consolas", 9))
+        site_url.pack(fill="x", pady=(3, 0))
+        site_url.bind("<Configure>", lambda event: site_url.configure(wraplength=max(1, event.width)))
 
-        toolbar = ttk.Labelframe(content, text="账号控制", padding=12)
-        toolbar.pack(fill="x", pady=(0, 10))
-        ttk.Button(toolbar, text="+ 新建账号", command=self.add_account, bootstyle="primary-outline", width=12).pack(side="left")
-        ttk.Button(toolbar, text="- 删除账号", command=self.delete_account, bootstyle="danger-outline", width=12).pack(side="left", padx=(8, 0))
-        ttk.Button(toolbar, text="✎ 重命名账号", command=self.rename_account, bootstyle="secondary-outline", width=12).pack(side="left", padx=(8, 0))
-        ttk.Button(toolbar, text="▣ 克隆账号配置", command=self.clone_account, bootstyle="info-outline", width=14).pack(side="left", padx=(8, 0))
-        ttk.Button(toolbar, text="启动选中", command=self.launch_selected, bootstyle="success", width=12).pack(side="right")
-        ttk.Button(toolbar, text="停止选中", command=self.stop_selected, bootstyle="danger", width=12).pack(side="right", padx=(0, 8))
-        ttk.Button(toolbar, text="全部启动", command=self.launch_all_site, bootstyle="success-outline", width=12).pack(side="right", padx=(0, 8))
-        ttk.Button(toolbar, text="全部停止", command=self.stop_all_site, bootstyle="danger-outline", width=12).pack(side="right", padx=(0, 8))
+        def actions(title, buttons):
+            group = ttk.Labelframe(content, text=title, padding=(6, 4))
+            group.pack(fill="x", pady=(0, 6))
+            controls = [ttk.Button(group, text=label, command=command, bootstyle=style)
+                        for label, command, style in buttons]
+            columns = 0
 
-        proxybar = ttk.Frame(content)
-        proxybar.pack(fill='x',pady=(0,10))
-        for label,cmd in [('代理设置',self.proxy_dialog),('批量导入',self.import_routes),('测试所选代理',self.batch_test),('清除代理',self.clear_routes)]:
-            ttk.Button(proxybar,text=label,command=cmd,bootstyle='primary-outline').pack(side='left',padx=4)
-        ttk.Label(proxybar,text='Ctrl / Shift 多选 · 代理修改下次启动生效').pack(side='left',padx=10)
-        self.tree = ttk.Treeview(content, columns=("site", "name", "status", "mode", "ip", "profile"), show="headings", height=22)
-        self.tree.heading("site", text="站点")
-        self.tree.heading("name", text="账号")
-        self.tree.heading("status", text="状态")
-        self.tree.heading("profile", text="Profile")
-        self.tree.column("site", width=130, anchor="center")
-        self.tree.column("name", width=180, anchor="w")
-        self.tree.column("status", width=170, anchor="center")
-        self.tree.bind('<Button-3>',self.popup)
-        for key,label,width in [('mode','代理模式',115),('ip','启动检测 IP',170)]:
-            self.tree.heading(key,text=label)
-            self.tree.column(key,width=width)
-        self.tree.column("profile", width=190, anchor="w")
-        self.tree.pack(fill="both", expand=True)
+            def arrange(width):
+                nonlocal columns
+                widths = [button.winfo_reqwidth() + 6 for button in controls]
+                count = len(widths)
+                while count > 1 and sum(max(widths[i::count]) for i in range(count)) > width - 20:
+                    count -= 1
+                if count != columns:
+                    columns = count
+                    for i, button in enumerate(controls):
+                        button.grid(row=i // columns, column=i % columns, sticky="ew", padx=(0, 6), pady=2)
+
+            arrange(1_000_000)
+            group.bind("<Configure>", lambda event: arrange(event.width))
+
+        actions("浏览器运行", [
+            ("启动选中", self.launch_selected, "success"),
+            ("停止选中", self.stop_selected, "danger-outline"),
+            ("全部启动", self.launch_all_site, "success-outline"),
+            ("全部停止", self.stop_all_site, "danger-outline"),
+        ])
+        actions("账号管理", [
+            ("新建账号", self.add_account, "primary-outline"),
+            ("重命名账号", self.rename_account, "secondary-outline"),
+            ("克隆账号配置", self.clone_account, "secondary-outline"),
+            ("删除账号", self.delete_account, "danger-outline"),
+        ])
+        actions("代理管理", [
+            ("代理设置", self.proxy_dialog, "secondary-outline"),
+            ("批量 API 提取", self.batch_api_dialog, "primary-outline"),
+            ("批量导入固定代理", self.import_routes, "secondary-outline"),
+            ("测试所选代理", self.batch_test, "secondary-outline"),
+            ("清除代理", self.clear_routes, "danger-outline"),
+        ])
+        ttk.Label(content, text="账号列表 · Ctrl / Shift 多选，Ctrl+A 全选 · “全部”仅作用于当前站点", bootstyle="secondary").pack(anchor="w", pady=(2, 4))
+        table = ttk.Frame(content)
+        table.pack(fill="both", expand=True)
+        table.columnconfigure(0, weight=1)
+        table.rowconfigure(0, weight=1)
+        self.tree = ttk.Treeview(
+            table, columns=("name", "status", "mode", "ip", "profile"), show="headings", height=10
+        )
+        scroll_y = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
+        scroll_x = ttk.Scrollbar(table, orient="horizontal", command=self.tree.xview)
+        self.tree.configure(yscrollcommand=scroll_y.set, xscrollcommand=scroll_x.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        scroll_y.grid(row=0, column=1, sticky="ns")
+        scroll_x.grid(row=1, column=0, sticky="ew")
+
+        def select_all_accounts(_event):
+            self.tree.selection_set(self.tree.get_children())
+            return 'break'
+
+        self.tree.bind('<Control-a>', select_all_accounts)
+        self.tree.bind("<Button-3>", self.popup)
+        for key, label, width, anchor in (
+            ("name", "账号", 160, "w"),
+            ("status", "运行状态", 150, "center"),
+            ("mode", "代理模式", 108, "center"),
+            ("ip", "出口 IP", 135, "center"),
+            ("profile", "Profile", 160, "w"),
+        ):
+            self.tree.heading(key, text=label)
+            self.tree.column(key, width=width, minwidth=80, anchor=anchor)
 
         self.refresh_tree()
 
@@ -492,7 +523,7 @@ class App(ProxyUI):
             status = ('运行中' if t.started_ok else '准备中') if alive else (t.error if t and t.error else '离线')
             mode = t.route.c['mode'] if alive else self.config(acc)['mode'] if self.configs is not None else '配置损坏'
             ip = t.route.ip if alive else ''
-            self.tree.insert('', 'end', iid=k, values=(SITES[acc['site']]['label'],acc['name'],status,mode,ip,acc['profile']))
+            self.tree.insert('', 'end', iid=k, values=(acc['name'],status,mode,ip,acc['profile']))
         self.tree.selection_set([k for k in selected if self.tree.exists(k)])
         if selected_id and self.tree.exists(selected_id):
             self.tree.focus(selected_id)

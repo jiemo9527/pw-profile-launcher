@@ -62,6 +62,7 @@ class ProxyUI:
         menu = tk.Menu(self.root, tearoff=0)
         for name, cmd in [
             ("代理设置 / 复制首项到所选", self.proxy_dialog),
+            ("批量 API 提取", self.batch_api_dialog),
             ("测试所选代理", self.batch_test),
             ("重新提取为固定代理", lambda: self.proxy_dialog(True)),
             ("逐行导入", self.import_routes),
@@ -160,7 +161,10 @@ class ProxyUI:
         threading.Thread(target=run, daemon=True).start()
         poll()
 
-    def proxy_dialog(self, manual=False):
+    def batch_api_dialog(self):
+        return self.proxy_dialog(api_only=True)
+
+    def proxy_dialog(self, manual=False, *, api_only=False):
         rows = self.selected_accounts()
         if not rows:
             return messagebox.showinfo(
@@ -170,8 +174,10 @@ class ProxyUI:
             c = self.config(rows[0])
         except R.Problem as e:
             return messagebox.showerror("代理设置", str(e))
+        if api_only and c["mode"] != R.MODES[3]:
+            c = {"mode": R.MODES[3]}
         w = ttk.Toplevel(self.root)
-        w.title("代理设置 · " + rows[0]["name"])
+        w.title("批量 API 提取" if api_only else "代理设置 · " + rows[0]["name"])
         w.transient(self.root)
         w.grab_set()
         f = ttk.Frame(w, padding=18)
@@ -179,13 +185,22 @@ class ProxyUI:
         f.columnconfigure(1, weight=1)
         ttk.Label(
             f,
-            text=f"首项配置 → 所选 {len(rows)} 个账号 · 下次启动生效",
+            text=(
+                f"统一配置所选 {len(rows)} 个账号 · 下次启动各自提取"
+                if api_only
+                else f"首项配置 → 所选 {len(rows)} 个账号 · 下次启动生效"
+            ),
             bootstyle="primary",
         ).grid(row=0, columnspan=2, sticky="w", pady=6)
         fields = {}
         for i, (key, label, default, choices) in enumerate(
             [
-                ("mode", "代理模式", R.MODES[0], R.MODES),
+                (
+                    "mode",
+                    "代理模式",
+                    R.MODES[0],
+                    (R.MODES[3],) if api_only else R.MODES,
+                ),
                 ("protocol", "默认协议", "http", ("http", "https", "socks5")),
                 ("value", "代理地址 / 提取 URL", "", None),
                 ("user", "用户名", "", None),
@@ -230,9 +245,15 @@ class ProxyUI:
             ttk.Checkbutton(f, text=title, variable=fields[k]).grid(
                 row=i, column=1, sticky="w", pady=4
             )
+        help_text = (
+            "保存不消耗提取次数；每个账号下次启动时独立请求 API。"
+            if api_only
+            else "API 每次启动提取；路径示例 data.0；手动提取会转为固定地址。"
+        )
         ttk.Label(
             f,
-            text="API 每次启动提取；路径示例 data.0；手动提取会转为固定地址。\n检测地址留空时并发尝试 Cloudflare、icanhazip、ip.sb、腾讯、IPIP，任一成功即可。\n启用代理时禁用扩展，不自动直连。测试 API 可能消耗额度。",
+            text=help_text + "\n检测地址留空时使用内置检测服务；测试 API 可能消耗额度。"
+            "\n启用代理时禁用扩展，不自动直连。",
         ).grid(row=12, columnspan=2, sticky="w", pady=8)
         status = tk.StringVar(value="需重新设置" if "locked" in c else "")
         ttk.Label(f, textvariable=status, bootstyle="info").grid(
@@ -323,7 +344,12 @@ class ProxyUI:
             threading.Thread(target=work, daemon=True).start()
             poll()
 
-        for label in ["测试提取", "提取为固定", "测试代理", "保存"]:
+        actions = (
+            ["测试提取", "测试代理", "保存"]
+            if api_only
+            else ["测试提取", "提取为固定", "测试代理", "保存"]
+        )
+        for label in actions:
             ttk.Button(bar, text=label, command=lambda x=label: act(x)).pack(
                 side="left", padx=4
             )

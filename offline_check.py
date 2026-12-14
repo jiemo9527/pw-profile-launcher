@@ -48,6 +48,10 @@ def exercise(app, n=10):
         dialog = gui.proxy_dialog()
         dialog.update_idletasks()
         dialog.destroy()
+        batch_dialog = gui.batch_api_dialog()
+        batch_dialog.update_idletasks()
+        assert batch_dialog.title() == "批量 API 提取"
+        batch_dialog.destroy()
         root.withdraw()
         servers = []
         threads = []

@@ -419,13 +419,157 @@ class AppFixes(unittest.TestCase):
     def gui(self):
         root = self.app.ttk.Window(themename="litera")
         root.withdraw()
-        self.addCleanup(root.destroy)
+
+        def cleanup_root():
+            import gc
+
+            root.update_idletasks()
+            root.destroy()
+            gc.collect()
+
+        self.addCleanup(cleanup_root)
         self.app.App._create_tray_icon = lambda self: None
         g = self.app.App(root)
         g.current_site.set("local")
         g.refresh_tree()
         g.tree.selection_set(g.tree.get_children())
         return g
+
+    def test_fresh_install_has_only_xianyu(self):
+        sites = self.app.load_sites()
+        self.assertEqual(list(sites), ["xianyu"])
+        self.assertEqual(sites["xianyu"]["label"], "闲鱼")
+
+    def test_existing_custom_sites_are_preserved(self):
+        sites = {
+            "other": {
+                "label": "自定义",
+                "url": "https://example.invalid",
+                "launch_mode": "native_chrome",
+            }
+        }
+        self.app.save_sites(sites)
+        self.assertEqual(self.app.load_sites(), sites)
+
+    def test_main_actions_are_grouped_and_fit_at_minimum_width(self):
+        import tkinter as tk
+        from tkinter import ttk
+
+        g = self.gui()
+        root = g.root
+        width, height = root.minsize()
+        root.geometry(f"{width}x{height}-0-0")
+        root.attributes("-alpha", 0.0)
+        root.deiconify()
+        root.update()
+
+        def widgets(parent):
+            for child in parent.winfo_children():
+                yield child
+                yield from widgets(child)
+
+        groups = {
+            w.cget("text"): w for w in widgets(root) if isinstance(w, ttk.Labelframe)
+        }
+        expected = {
+            "账号管理": {"新建账号", "重命名账号", "克隆账号配置", "删除账号"},
+            "浏览器运行": {"启动选中", "停止选中", "全部启动", "全部停止"},
+            "代理管理": {
+                "代理设置",
+                "批量 API 提取",
+                "批量导入固定代理",
+                "测试所选代理",
+                "清除代理",
+            },
+        }
+        for title, names in expected.items():
+            self.assertIn(title, groups)
+            panel = groups[title]
+            buttons = [w for w in widgets(panel) if isinstance(w, ttk.Button)]
+            self.assertEqual({w.cget("text") for w in buttons}, names)
+            boxes = []
+            for w in buttons:
+                x, y = w.winfo_rootx(), w.winfo_rooty()
+                right, bottom = x + w.winfo_width(), y + w.winfo_height()
+                self.assertGreaterEqual(w.winfo_width(), w.winfo_reqwidth())
+                self.assertLessEqual(right, panel.winfo_rootx() + panel.winfo_width())
+                self.assertLessEqual(bottom, panel.winfo_rooty() + panel.winfo_height())
+                self.assertTrue(
+                    all(
+                        right <= l or x >= r or bottom <= t or y >= b
+                        for l, t, r, b in boxes
+                    )
+                )
+                boxes.append((x, y, right, bottom))
+        self.assertGreater(g.tree.winfo_height(), 200)
+        self.assertIn(
+            tk.VERTICAL,
+            [
+                str(w.cget("orient"))
+                for w in widgets(g.tree.master)
+                if isinstance(w, ttk.Scrollbar)
+            ],
+        )
+
+    def test_batch_api_button_saves_only_selected_accounts(self):
+        from unittest.mock import patch
+
+        self.app.save_accounts(
+            [
+                {"name": name, "site": site, "profile": name}
+                for name, site in (
+                    ("a", "local"),
+                    ("b", "local"),
+                    ("c", "local"),
+                    ("d", "other"),
+                )
+            ]
+        )
+        g = self.gui()
+        g.tree.selection_remove(g.key(g.accounts[2]))
+        g.store({"c": {"mode": R.MODES[1]}, "d": {"mode": R.MODES[1]}})
+
+        def widgets(parent):
+            for child in parent.winfo_children():
+                yield child
+                yield from widgets(child)
+
+        button = next(
+            (
+                w
+                for w in widgets(g.root)
+                if isinstance(w, self.app.ttk.Button)
+                and w.cget("text") == "批量 API 提取"
+            ),
+            None,
+        )
+        self.assertIsNotNone(button, "需要一个直接打开 API 提取配置的批量入口")
+        with patch.object(
+            R, "extract", side_effect=AssertionError("保存不应消耗 API 额度")
+        ) as extract:
+            button.invoke()
+            dialog = g.root.grab_current()
+            controls = list(widgets(dialog))
+            mode = next(w for w in controls if isinstance(w, self.app.ttk.Combobox))
+            self.assertEqual(mode.get(), R.MODES[3])
+            address = next(
+                w
+                for w in controls
+                if isinstance(w, self.app.ttk.Entry) and w.cget("show") == "•"
+            )
+            address.insert(0, "https://proxy.invalid/extract")
+            next(
+                w
+                for w in controls
+                if isinstance(w, self.app.ttk.Button) and w.cget("text") == "保存"
+            ).invoke()
+        extract.assert_not_called()
+        saved = R.load(g.proxy_path)
+        for profile in ("a", "b"):
+            self.assertEqual(saved[profile]["mode"], R.MODES[3])
+            self.assertEqual(saved[profile]["value"], "https://proxy.invalid/extract")
+        self.assertEqual(saved["c"], {"mode": R.MODES[1]})
+        self.assertEqual(saved["d"], {"mode": R.MODES[1]})
 
     def test_corrupt_config_actions_report_errors(self):
         (self.d / "proxies.json").write_text("{broken", "utf8")
