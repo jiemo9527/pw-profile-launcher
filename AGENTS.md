@@ -12,10 +12,12 @@ Run the application:
 python app.py
 ```
 
-Run the available static check:
+Run the checks:
 
 ```powershell
 python -m py_compile app.py
+python -m unittest -v
+python offline_check.py
 ```
 
 Build the distributable:
@@ -37,6 +39,9 @@ python -m PyInstaller --noconfirm --clean '多账号站点_快速版.spec'
 - The tray icon runs outside Tk. Tray callbacks must schedule window actions with `root.after`.
 - Keep the Windows single-instance mutex in place so a second launch cannot use the same local state concurrently.
 - If a packaged dependency loads runtime assets, add them to the PyInstaller spec and verify the built `dist/` contents.
+- Browser instances must stay independent: own `--user-data-dir`, own Job Object, own forwarder port, config snapshot at launch. Never kill browsers by image name and never fall back to a direct connection when a configured proxy fails.
+- Tk callbacks that touch `proxies.json` must catch `routes.Problem` and show a message; uncaught callback exceptions are silent.
+- Verify the frozen build with `多账号站点_快速版.exe --self-test <absolute json path>` and read the JSON result.
 
 ## Release
 

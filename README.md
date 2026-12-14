@@ -12,6 +12,25 @@
 - 选择备份 ZIP 覆盖还原；还原前自动创建安全备份。
 - 点击窗口关闭按钮后最小化到系统托盘，可从托盘菜单恢复窗口或退出。
 - 使用 Windows 命名互斥锁，避免同一程序多开并同时访问同一份数据。
+- 每个账号可单独设置代理：跟随系统、直接连接、固定代理或 API 提取，支持批量设置、批量导入和测试。
+
+## 代理
+
+在账号列表中选中一个或多个账号（Ctrl / Shift 多选），点击“代理设置”或右键菜单。
+
+| 模式 | 说明 |
+| --- | --- |
+| 跟随系统 | 默认值，保持 Chrome 原有网络行为 |
+| 直接连接 | 启动参数 `--no-proxy-server`，不使用系统代理 |
+| 固定代理 | `host:port`、`http://`、`https://`、`socks5://`，可带用户名密码；也支持 `host:port:user:pass` |
+| API 提取 | 每次启动请求提取 URL；支持纯文本和 JSON，可用 `data.0` 形式的 JSON 路径，自动跟随跳转 |
+
+- 每个运行中的浏览器有独立的 `--user-data-dir`、进程树（Windows Job Object）和本地转发端口（仅监听 `127.0.0.1`）。上游认证由转发器处理，凭据不出现在 Chrome 命令行中。
+- 代理不可用时启动失败或请求返回错误，不会回退到直连或系统代理。
+- 启用代理时会禁用 QUIC、浏览器扩展和非代理 UDP（WebRTC），并阻止 Chrome 本地 DNS 解析。
+- 启动前默认检测出口 IP：并发请求 Cloudflare、ip.sb、icanhazip、腾讯、IPIP，按此顺序取第一个成功结果；可为账号单独指定检测地址。可选“禁止共用出口 IP”。
+- 修改代理配置在账号下次启动时生效，不影响正在运行的实例。
+- 代理配置保存在 `data/proxies.json`，使用 Windows DPAPI 按当前用户加密；换电脑或换用户还原后需重新设置。
 
 ## 安装与运行
 
@@ -45,6 +64,7 @@ python -m playwright install chromium
 - `data/accounts.json`：账号显示名称和 Profile 映射。
 - `data/sites.json`：站点配置。
 - `data/settings.json`：本地设置。
+- `data/proxies.json`：按账号保存的代理配置（DPAPI 加密）。
 - `data/profiles/`：浏览器 Profile、Cookie 和登录态。
 - `data/backups/`：备份 ZIP 和还原前安全备份。
 
@@ -63,6 +83,11 @@ python -m PyInstaller --noconfirm --clean '多账号站点_快速版.spec'
 
 ```text
 app.py                    Main application
+routes.py                 Proxy parsing, encrypted storage, API extraction, per-instance forwarder
+owned.py                  Profile directory lock and Job Object browser launch
+proxy_ui.py               Proxy dialogs and batch actions
+offline_check.py          Offline multi-instance self-test (also `--self-test` in the EXE)
+test_proxy.py             Unit and regression tests
 assets/launcher.ico       Application and tray icon
 requirements.txt          Python dependencies
 多账号站点_快速版.spec      PyInstaller build definition
@@ -73,4 +98,8 @@ AGENTS.md                 Contributor and agent guidance
 
 ```powershell
 python -m py_compile app.py
+python -m unittest -v
+python offline_check.py
 ```
+
+`offline_check.py` 使用临时 Profile、本地测试服务器和本机 Chrome 同时启动 10 个无头实例，验证代理、Cookie/LocalStorage 隔离与单实例故障互不影响，不会读取 `data/`。打包后可运行 `多账号站点_快速版.exe --self-test <结果.json>` 做同样的检查。

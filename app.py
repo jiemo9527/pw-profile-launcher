@@ -1,7 +1,8 @@
+import routes, owned
+from proxy_ui import ProxyUI
 import ctypes
 import json
 import shutil
-import subprocess
 import tempfile
 import threading
 import time
@@ -205,15 +206,16 @@ def save_settings(settings: dict) -> None:
 
 
 class SessionThread(threading.Thread):
-    def __init__(self, account: dict, settings: dict):
+    def __init__(self, account: dict, settings: dict, config: dict):
         super().__init__(daemon=True)
-        self.account = account
+        self.account = dict(account)
         self.settings = dict(settings)
         self.stop_event = threading.Event()
         self.started_ok = False
         self.error = ""
-        self.proc: subprocess.Popen | None = None
-        self.use_system_profile_mode = False
+        self.route = routes.Route(config,self.stop_event)
+        self.site = dict(SITES[account["site"]])
+        self.extra = []
 
     def stop(self):
         self.stop_event.set()
@@ -230,80 +232,45 @@ class SessionThread(threading.Thread):
                 return p
         return None
 
-    def _kill_native_process(self):
-        if not self.proc:
-            return
-        if self.proc.poll() is not None:
-            return
-        try:
-            subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"], check=False, capture_output=True)
-        except Exception:
-            try:
-                self.proc.terminate()
-            except Exception:
-                pass
-
-    def _run_native_chrome(self, site: dict, user_data_dir: Path):
-        chrome = self._chrome_path()
-        if not chrome:
-            self.error = "未找到 Chrome，可安装 Chrome 后重试"
-            return
-
-        use_system_profile = bool(site.get("use_system_profile", False))
-        self.use_system_profile_mode = use_system_profile
-        if use_system_profile:
-            args = [
-                chrome,
-                "--profile-directory=Default",
-                "--new-window",
-                "--no-first-run",
-                "--no-default-browser-check",
-                site["url"],
-            ]
-        else:
-            args = [
-                chrome,
-                f"--user-data-dir={str(user_data_dir)}",
-                "--profile-directory=Default",
-                "--new-window",
-                "--no-first-run",
-                "--no-default-browser-check",
-                site["url"],
-            ]
-
-        self.proc = subprocess.Popen(args)
-        self.started_ok = True
-
-        while not self.stop_event.is_set():
-            # 系统 Profile 模式下，Chrome 可能把请求转交给已存在进程，当前 pid 会很快退出。
-            # 这不代表窗口关闭，因此这里不以 pid 退出作为离线判定。
-            if (not use_system_profile) and self.proc.poll() is not None:
-                return
-            time.sleep(0.6)
-
-        if not use_system_profile:
-            self._kill_native_process()
-
     def run(self):
-        site = SITES[self.account["site"]]
-        user_data_dir = PROFILES_DIR / self.account["profile"]
-        user_data_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            path = (PROFILES_DIR / self.account['profile']).resolve()
+            if path.parent != PROFILES_DIR.resolve() or path.name.casefold()!=self.account['profile'].casefold():
+                raise routes.Problem('Profile 路径异常')
+            path.mkdir(parents=True, exist_ok=True)
+            with owned.reserve(path):
+                self.route.start()
+                if self.stop_event.is_set():
+                    return
+                flags = self.route.flags()
+                if not self.site['url'].lower().startswith(('http://','https://','about:blank')):
+                    raise routes.Problem('站点 URL 无效')
+                if self.site.get('launch_mode','native_chrome')=='native_chrome':
+                    chrome = self._chrome_path()
+                    if not chrome:
+                        raise routes.Problem('未找到 Chrome')
+                    owned.launch(self,[chrome, f'--user-data-dir={path}', '--profile-directory=Default',
+                        '--no-first-run','--no-default-browser-check','--disable-background-mode',
+                        *flags,*self.extra,self.site['url']])
+                else:
+                    self.play(self.site,path,flags)
+        except routes.Problem as exc:
+            self.error = str(exc)
+        except Exception as exc:
+            self.error = '启动异常：'+type(exc).__name__
+            if isinstance(exc, ModuleNotFoundError):
+                self.error += ' ' + str(exc.name)
+        finally:
+            self.route.close()
 
-        launch_mode = str(site.get("launch_mode", "native_chrome"))
-        if launch_mode == "native_chrome":
-            try:
-                self._run_native_chrome(site, user_data_dir)
-            except Exception as e:
-                self.error = str(e)
-            return
-
+    def play(self,site,user_data_dir,flags):
         try:
             with sync_playwright() as p:
                 context = p.chromium.launch_persistent_context(
                     user_data_dir=str(user_data_dir),
                     channel=self.settings.get("browser_channel", "chrome"),
                     headless=False,
-                    args=["--new-window"],
+                    args=["--new-window",*flags],
                 )
                 page = context.pages[0] if context.pages else context.new_page()
                 timeout_ms = int(self.settings.get("page_timeout_sec", 90)) * 1000
@@ -334,10 +301,11 @@ class SessionThread(threading.Thread):
                 except Exception:
                     pass
         except Exception as e:
-            self.error = str(e)
+            self.error = (str(e).strip().splitlines() or [type(e).__name__])[0][:200]
 
 
-class App:
+class App(ProxyUI):
+    key = staticmethod(account_key)
     def __init__(self, root: ttk.Window):
         self.root = root
         self.root.title(APP_TITLE)
@@ -348,10 +316,12 @@ class App:
         style.configure("Treeview", rowheight=34, font=("Microsoft YaHei UI", 10))
         style.configure("Treeview.Heading", font=("Microsoft YaHei UI", 10, "bold"))
 
+        self.proxy_path = DATA_DIR / 'proxies.json'
+        self.reload_routes()
         self.accounts = load_accounts()
         self.settings = load_settings()
         self.sessions: dict[str, SessionThread] = {}
-        self.current_site = tk.StringVar(value="xianyu")
+        self.current_site = tk.StringVar(value=next(iter(SITES)))
         self.current_view = tk.StringVar(value="main")
         self.backup_in_progress = False
         self.restore_in_progress = False
@@ -472,15 +442,24 @@ class App:
         ttk.Button(toolbar, text="全部启动", command=self.launch_all_site, bootstyle="success-outline", width=12).pack(side="right", padx=(0, 8))
         ttk.Button(toolbar, text="全部停止", command=self.stop_all_site, bootstyle="danger-outline", width=12).pack(side="right", padx=(0, 8))
 
-        self.tree = ttk.Treeview(content, columns=("site", "name", "status", "profile"), show="headings", height=22)
+        proxybar = ttk.Frame(content)
+        proxybar.pack(fill='x',pady=(0,10))
+        for label,cmd in [('代理设置',self.proxy_dialog),('批量导入',self.import_routes),('测试所选代理',self.batch_test),('清除代理',self.clear_routes)]:
+            ttk.Button(proxybar,text=label,command=cmd,bootstyle='primary-outline').pack(side='left',padx=4)
+        ttk.Label(proxybar,text='Ctrl / Shift 多选 · 代理修改下次启动生效').pack(side='left',padx=10)
+        self.tree = ttk.Treeview(content, columns=("site", "name", "status", "mode", "ip", "profile"), show="headings", height=22)
         self.tree.heading("site", text="站点")
         self.tree.heading("name", text="账号")
         self.tree.heading("status", text="状态")
         self.tree.heading("profile", text="Profile")
         self.tree.column("site", width=130, anchor="center")
-        self.tree.column("name", width=280, anchor="w")
-        self.tree.column("status", width=120, anchor="center")
-        self.tree.column("profile", width=460, anchor="w")
+        self.tree.column("name", width=180, anchor="w")
+        self.tree.column("status", width=170, anchor="center")
+        self.tree.bind('<Button-3>',self.popup)
+        for key,label,width in [('mode','代理模式',115),('ip','启动检测 IP',170)]:
+            self.tree.heading(key,text=label)
+            self.tree.column(key,width=width)
+        self.tree.column("profile", width=190, anchor="w")
         self.tree.pack(fill="both", expand=True)
 
         self.refresh_tree()
@@ -509,11 +488,13 @@ class App:
         for acc in self.site_accounts():
             k = account_key(acc)
             t = self.sessions.get(k)
-            status = "运行中" if t and t.is_alive() else "离线"
-            self.tree.insert("", "end", iid=k, values=(SITES[acc["site"]]["label"], acc["name"], status, acc["profile"]))
-
+            alive = t and t.is_alive()
+            status = ('运行中' if t.started_ok else '准备中') if alive else (t.error if t and t.error else '离线')
+            mode = t.route.c['mode'] if alive else self.config(acc)['mode'] if self.configs is not None else '配置损坏'
+            ip = t.route.ip if alive else ''
+            self.tree.insert('', 'end', iid=k, values=(SITES[acc['site']]['label'],acc['name'],status,mode,ip,acc['profile']))
+        self.tree.selection_set([k for k in selected if self.tree.exists(k)])
         if selected_id and self.tree.exists(selected_id):
-            self.tree.selection_set(selected_id)
             self.tree.focus(selected_id)
 
     def selected_key(self) -> str | None:
@@ -537,6 +518,8 @@ class App:
         if any(account_key(a) == account_key(account) for a in self.accounts):
             messagebox.showwarning("提示", "该站点下已存在同名账号")
             return
+        if any(a['profile'].casefold()==account['profile'].casefold() for a in self.accounts) or (PROFILES_DIR/account['profile']).exists():
+            return messagebox.showerror('目录冲突','Profile 已存在，请换一个名称')
         self.accounts.append(account)
         save_accounts(self.accounts)
         self.refresh_tree()
@@ -575,6 +558,8 @@ class App:
             if not messagebox.askyesno("重命名账号", "该账号正在运行，需先停止后才能重命名。是否停止并继续？"):
                 return
             self.stop_session(k)
+            if session.is_alive():
+                return messagebox.showwarning("等待停止","请在完全停止后重试")
 
         account["name"] = name
         save_accounts(self.accounts)
@@ -632,6 +617,12 @@ class App:
         if not messagebox.askyesno("克隆账号配置", f"确认将“{source['name']}”的配置复制为“{name}”？"):
             return
 
+        if session and session.is_alive():
+            return messagebox.showwarning('等待停止','请在完全停止后重试')
+        if not self.proxy_ready():
+            return
+        cfg = self.config(source)
+        self.clone_cfg = cfg if cfg['mode']!=routes.MODES[0] and messagebox.askyesno('克隆','同时复制代理配置？选择否将跟随系统。') else None
         self.clone_in_progress = True
         threading.Thread(
             target=self._copy_profile,
@@ -661,6 +652,9 @@ class App:
             messagebox.showerror("克隆失败", f"无法复制账号配置：\n{error}")
             return
         if not cloned:
+            return
+        if not self.safe_store({cloned['profile']: self.clone_cfg}):
+            shutil.rmtree(PROFILES_DIR / cloned["profile"], ignore_errors=True)
             return
         self.accounts.append(cloned)
         save_accounts(self.accounts)
@@ -736,6 +730,8 @@ class App:
         if len(SITES) <= 1:
             messagebox.showwarning("提示", "至少需要保留一个站点")
             return
+        if not self.proxy_ready():
+            return
         if not messagebox.askyesno("删除站点", f"确认删除站点“{site_label}”？\n该站点下账号会一并删除。"):
             return
 
@@ -743,6 +739,10 @@ class App:
         for k in site_account_keys:
             self.stop_session(k)
 
+        if any(self.sessions[k].is_alive() for k in site_account_keys if k in self.sessions):
+            return messagebox.showwarning('等待停止','请在完全停止后重试')
+        if not self.safe_store({a['profile']: None for a in self.accounts if a['site'] == site_id}):
+            return
         self.accounts = [a for a in self.accounts if a["site"] != site_id]
         save_accounts(self.accounts)
 
@@ -761,7 +761,17 @@ class App:
         if not k:
             return
         target = next((a for a in self.accounts if account_key(a) == k), None)
+        if not target or not self.proxy_ready():
+            return
+        if not messagebox.askyesno('删除确认','将删除该账号、代理配置与浏览器数据，是否继续？'):
+            return
+        if sum(a['profile'].casefold()==target['profile'].casefold() for a in self.accounts)!=1:
+            return messagebox.showerror('不能删除','存在共享目录')
         self.stop_session(k)
+        if k in self.sessions and self.sessions[k].is_alive():
+            return messagebox.showwarning('等待停止','请在完全停止后重试')
+        if not self.safe_store({target['profile']: None}):
+            return
         if target:
             profile_dir = PROFILES_DIR / target["profile"]
             try:
@@ -783,7 +793,12 @@ class App:
         t = self.sessions.get(k)
         if t and t.is_alive():
             return
-        t = SessionThread(account, self.settings)
+        if sum(a['profile'].casefold()==account['profile'].casefold() for a in self.accounts)!=1:
+            return messagebox.showerror('目录冲突','多个账号引用相同 Profile，启动已阻止')
+        try:
+            t = SessionThread(account,self.settings,self.config(account))
+        except routes.Problem as exc:
+            return messagebox.showerror('无法启动',str(exc))
         self.sessions[k] = t
         t.start()
 
@@ -792,26 +807,16 @@ class App:
         if not t:
             return
         t.stop()
-        try:
-            if not t.use_system_profile_mode:
-                t._kill_native_process()
-        except Exception:
-            pass
         wait_sec = int(self.settings.get("stop_wait_sec", 8))
         t.join(timeout=wait_sec)
 
     def launch_selected(self):
-        k = self.selected_key()
-        if not k:
-            return
-        acc = next((a for a in self.accounts if account_key(a) == k), None)
-        if acc:
+        for acc in self.selected_accounts():
             self.launch_session(acc)
 
     def stop_selected(self):
-        k = self.selected_key()
-        if k:
-            self.stop_session(k)
+        for acc in self.selected_accounts():
+            self.stop_session(account_key(acc))
 
     def launch_all_site(self):
         for acc in self.site_accounts():
@@ -929,7 +934,10 @@ class App:
             (
                 path
                 for path in DATA_DIR.rglob("*")
-                if path.is_file() and path != target and not path.is_relative_to(BACKUPS_DIR)
+                if path.is_file()
+                and path != target
+                and not path.is_relative_to(BACKUPS_DIR)
+                and not (path.parent == DATA_DIR and path.suffix == ".tmp")
             ),
             key=lambda path: str(path),
         )
@@ -976,7 +984,7 @@ class App:
     def _restore_members(self, archive: zipfile.ZipFile) -> list[tuple[zipfile.ZipInfo, Path]]:
         members = []
         has_accounts = False
-        allowed_roots = {"accounts.json", "sites.json", "settings.json", "profiles"}
+        allowed_roots = {"accounts.json", "sites.json", "settings.json", "proxies.json", "profiles"}
         for info in archive.infolist():
             if info.is_dir():
                 continue
@@ -1077,6 +1085,8 @@ class App:
     def _finish_restore(self, safety_target: Path, safety_created: bool, error: str = ""):
         global SITES
         self.restore_in_progress = False
+        self.reload_routes()
+        self.sessions.clear()
         if error:
             self._set_data_task_progress(0, "还原失败")
             safety_note = f"\n还原前安全备份：{safety_target}" if safety_created else ""
@@ -1084,6 +1094,8 @@ class App:
             return
 
         SITES = load_sites()
+        self.proxy_path = DATA_DIR / 'proxies.json'
+        self.reload_routes()
         self.accounts = load_accounts()
         self.settings = load_settings()
         if self.current_site.get() not in SITES:
@@ -1192,6 +1204,8 @@ class App:
         if self.clone_in_progress:
             messagebox.showwarning("提示", "账号配置正在克隆中，请完成后再退出。")
             return
+        for t in self.sessions.values():
+            t.stop()
         for key in list(self.sessions.keys()):
             self.stop_session(key)
         if self.tray_icon:
@@ -1212,4 +1226,13 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv)==3 and sys.argv[1]=='--self-test':
+        import traceback
+        try:
+            import offline_check
+            result=offline_check.exercise(sys.modules[__name__])
+        except Exception:
+            result={'error':traceback.format_exc()}
+        Path(sys.argv[2]).write_text(json.dumps(result,ensure_ascii=False),encoding='utf8')
+    else:
+        main()
